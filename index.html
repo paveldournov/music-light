@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Music Light Visualizer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #111;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            color: #fff;
+        }
+
+        h1 {
+            margin-bottom: 20px;
+            font-weight: 300;
+            font-size: 1.5rem;
+            color: #888;
+        }
+
+        #start-btn {
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 50px;
+            color: white;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            margin-bottom: 30px;
+        }
+
+        #start-btn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 10px 40px rgba(102, 126, 234, 0.4);
+        }
+
+        #start-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        #visualizer {
+            display: flex;
+            gap: 15px;
+            align-items: flex-end;
+            height: 400px;
+            padding: 20px;
+        }
+
+        .bar {
+            width: 80px;
+            height: 300px;
+            border-radius: 10px;
+            transition: box-shadow 0.05s ease-out;
+            position: relative;
+        }
+
+        .bar-label {
+            position: absolute;
+            bottom: -30px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 0.75rem;
+            color: #666;
+            white-space: nowrap;
+        }
+
+        #status {
+            margin-top: 20px;
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        .error {
+            color: #ff6b6b !important;
+        }
+    </style>
+</head>
+<body>
+    <h1>Music Light Visualizer</h1>
+    <button id="start-btn">Start Microphone</button>
+
+    <div id="visualizer">
+        <div class="bar" data-band="0" style="background: #ff0000;">
+            <span class="bar-label">Bass</span>
+        </div>
+        <div class="bar" data-band="1" style="background: #ff7f00;">
+            <span class="bar-label">Low-Mid</span>
+        </div>
+        <div class="bar" data-band="2" style="background: #ffff00;">
+            <span class="bar-label">Mid</span>
+        </div>
+        <div class="bar" data-band="3" style="background: #00ff00;">
+            <span class="bar-label">Upper-Mid</span>
+        </div>
+        <div class="bar" data-band="4" style="background: #00ffff;">
+            <span class="bar-label">Presence</span>
+        </div>
+        <div class="bar" data-band="5" style="background: #0000ff;">
+            <span class="bar-label">Brilliance</span>
+        </div>
+        <div class="bar" data-band="6" style="background: #8b00ff;">
+            <span class="bar-label">Air</span>
+        </div>
+    </div>
+
+    <div id="status">Click the button to start</div>
+
+    <script>
+        // Audio context and nodes
+        let audioContext;
+        let analyser;
+        let microphone;
+        let isRunning = false;
+
+        // Configuration
+        const FFT_SIZE = 2048;
+        const SAMPLE_RATE = 44100; // Approximate, will be set by actual audio context
+
+        // Frequency bands (in Hz) - mapping to spectrum colors
+        // Red (low) to Violet (high)
+        // Gain compensates for natural roll-off of high frequencies in most audio
+        const FREQUENCY_BANDS = [
+            { min: 20, max: 250, color: '#ff0000', name: 'Bass', gain: 1.0 },
+            { min: 250, max: 500, color: '#ff7f00', name: 'Low-Mid', gain: 1.2 },
+            { min: 500, max: 1000, color: '#ffff00', name: 'Mid', gain: 1.5 },
+            { min: 1000, max: 2000, color: '#00ff00', name: 'Upper-Mid', gain: 2.0 },
+            { min: 2000, max: 4000, color: '#00ffff', name: 'Presence', gain: 3.0 },
+            { min: 4000, max: 8000, color: '#0000ff', name: 'Brilliance', gain: 4.5 },
+            { min: 8000, max: 16000, color: '#8b00ff', name: 'Air', gain: 6.0 }
+        ];
+
+        // DOM elements
+        const startBtn = document.getElementById('start-btn');
+        const statusEl = document.getElementById('status');
+        const bars = document.querySelectorAll('.bar');
+
+        // Convert frequency to FFT bin index
+        function frequencyToBin(frequency, sampleRate, fftSize) {
+            return Math.round(frequency * fftSize / sampleRate);
+        }
+
+        // Get average amplitude for a frequency range
+        function getAverageAmplitude(dataArray, minFreq, maxFreq, sampleRate, fftSize) {
+            const minBin = frequencyToBin(minFreq, sampleRate, fftSize);
+            const maxBin = frequencyToBin(maxFreq, sampleRate, fftSize);
+
+            let sum = 0;
+            let count = 0;
+
+            for (let i = minBin; i <= maxBin && i < dataArray.length; i++) {
+                sum += dataArray[i];
+                count++;
+            }
+
+            return count > 0 ? sum / count : 0;
+        }
+
+        // Update visualization
+        function updateVisualization() {
+            if (!isRunning) return;
+
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            analyser.getByteFrequencyData(dataArray);
+
+            const sampleRate = audioContext.sampleRate;
+
+            FREQUENCY_BANDS.forEach((band, index) => {
+                const amplitude = getAverageAmplitude(
+                    dataArray,
+                    band.min,
+                    band.max,
+                    sampleRate,
+                    FFT_SIZE
+                );
+
+                // Normalize to 0-1 range (amplitude is 0-255) and apply gain
+                const normalizedAmplitude = Math.min(1, (amplitude / 255) * band.gain);
+
+                // Apply some smoothing/scaling for better visual effect
+                const brightness = Math.pow(normalizedAmplitude, 0.7);
+
+                // Update bar opacity and glow
+                const bar = bars[index];
+                bar.style.opacity = 0.2 + (brightness * 0.8);
+
+                // Add glow effect based on intensity
+                const glowIntensity = brightness * 50;
+                const color = band.color;
+                bar.style.boxShadow = `0 0 ${glowIntensity}px ${glowIntensity/2}px ${color}`;
+            });
+
+            requestAnimationFrame(updateVisualization);
+        }
+
+        // Start audio capture
+        async function startAudio() {
+            try {
+                statusEl.textContent = 'Requesting microphone access...';
+                statusEl.classList.remove('error');
+
+                // Create audio context
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+                // Request microphone access
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false
+                    }
+                });
+
+                // Create analyser node
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = FFT_SIZE;
+                analyser.smoothingTimeConstant = 0.7;
+
+                // Connect microphone to analyser
+                microphone = audioContext.createMediaStreamSource(stream);
+                microphone.connect(analyser);
+
+                // Start visualization loop
+                isRunning = true;
+                updateVisualization();
+
+                statusEl.textContent = 'Listening... Play some music!';
+                startBtn.textContent = 'Stop';
+
+            } catch (error) {
+                console.error('Error accessing microphone:', error);
+                statusEl.textContent = 'Error: ' + error.message;
+                statusEl.classList.add('error');
+            }
+        }
+
+        // Stop audio capture
+        function stopAudio() {
+            isRunning = false;
+
+            if (microphone) {
+                microphone.disconnect();
+            }
+
+            if (audioContext) {
+                audioContext.close();
+            }
+
+            // Reset bars
+            bars.forEach(bar => {
+                bar.style.opacity = 0.2;
+                bar.style.boxShadow = 'none';
+            });
+
+            statusEl.textContent = 'Stopped. Click to start again.';
+            startBtn.textContent = 'Start Microphone';
+        }
+
+        // Toggle audio
+        startBtn.addEventListener('click', () => {
+            if (isRunning) {
+                stopAudio();
+            } else {
+                startAudio();
+            }
+        });
+    </script>
+</body>
+</html>
